@@ -1,6 +1,6 @@
 ﻿# StudyMate | Smart Study Planner
 
-StudyMate is an AI-powered study assistant built with Python and Streamlit. It helps students manage PDF study materials, ask document-based questions, and organize study tasks using intelligent scheduling.
+StudyMate is an AI-powered study assistant developed using Python and Streamlit. It helps students manage PDF study materials, ask document-based questions, and organize study tasks using intelligent scheduling.
 
 ## Features
 
@@ -30,6 +30,7 @@ StudyMate is an AI-powered study assistant built with Python and Streamlit. It h
 - Filter tasks and monitor study progress.
 - Generate schedules using a Constraint Satisfaction Problem (CSP) approach.
 - Respect daily study capacity and task deadlines.
+- Compare scheduling performance against an FCFS baseline.
 
 ## Technologies Used
 
@@ -47,12 +48,12 @@ StudyMate is an AI-powered study assistant built with Python and Streamlit. It h
 
 ## Project Architecture
 
+The application architecture and workflow are documented in [FLOW.md](FLOW.md).
+
+The main project structure is:
+
 ```text
 SmartStudyPlanner/
-├── .streamlit/
-│   └── secrets.toml
-├── data/
-├── uploads/
 ├── utils/
 │   ├── ai_assistant.py
 │   ├── gemini_client.py
@@ -60,6 +61,8 @@ SmartStudyPlanner/
 │   └── semantic_search.py
 ├── app.py
 ├── evaluate.py
+├── requirements.txt
+├── README.md
 ├── EVALUATION.md
 ├── AGENTS.md
 ├── AI_USAGE.md
@@ -68,9 +71,7 @@ SmartStudyPlanner/
 ├── CONTRIBUTING.md
 ├── REFLECTION.md
 ├── .env.example
-├── .gitignore
-├── requirements.txt
-└── README.md
+└── .gitignore
 ```
 
 ## Course Concept Mapping
@@ -99,7 +100,7 @@ pip install -r requirements.txt
 
 ### 3. Configure the Gemini API key
 
-Create `.streamlit/secrets.toml`:
+Create `.streamlit/secrets.toml` and add:
 
 ```toml
 GEMINI_API_KEY = "YOUR_GEMINI_API_KEY"
@@ -115,15 +116,11 @@ streamlit run app.py
 
 ## Evaluation
 
-The project includes an evaluation script:
+The project includes an evaluation script for comparing CSP scheduling against a baseline and hybrid retrieval against keyword search.
 
-```bash
-python evaluate.py course.pdf
-```
+Recorded experimental results and evaluation limitations are available in [EVALUATION.md](EVALUATION.md).
 
-The evaluation compares CSP scheduling against a baseline and hybrid retrieval against keyword search.
-
-See [EVALUATION.md](EVALUATION.md) for the recorded results and limitations.
+The current experiments show improvements in the tested scheduling scenarios, while hybrid retrieval matched the keyword baseline on the tested questions.
 
 ## Data Storage
 
@@ -142,12 +139,16 @@ Data is stored locally. Persistent storage must be configured separately when de
 
 ## Project Team
 
-- Abdullah Farrukh
+1. Abdullah Farrukh
+2. Zain-ul-Abideen
+3. Willay Ali
 
-Add the other team members' names here before final submission.
+All three team members collaborated on the development, planning, testing and documentation of StudyMate.
 
-## Author
+## Author and Repository
 
-Abdullah Farrukh
+**Abdullah Farrukh**
 
 GitHub: https://github.com/Abdullah1211222
+
+Repository: https://github.com/Abdullah1211222/SmartStudyPlanner
