@@ -10,3 +10,5 @@ uploads/*.pdf
 # Protect private application data
 data/
 uploads/
+
+.streamlit/secrets.toml
