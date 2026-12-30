@@ -1,7 +1,10 @@
+import logging
 import re
 
 import numpy as np
 import streamlit as st
+
+logger = logging.getLogger(__name__)
 
 
 @st.cache_resource(show_spinner=False)
@@ -15,20 +18,21 @@ def load_model():
 @st.cache_data(show_spinner=False, max_entries=32)
 def get_embeddings(chunks):
     """Cache normalized document embeddings."""
-    if not chunks:
+    chunks_list = list(chunks) if chunks else []
+    if not chunks_list:
         return np.empty((0, 384), dtype=np.float32)
 
     model = load_model()
 
     embeddings = model.encode(
-        list(chunks),
+        chunks_list,
         show_progress_bar=False,
         convert_to_numpy=True,
         normalize_embeddings=True,
-        batch_size=32
+        batch_size=32,
     )
 
-    return np.asarray(embeddings, dtype=np.float32)
+    return np.ascontiguousarray(embeddings, dtype=np.float32)
 
 
 def create_chunks(text, chunk_size=150, overlap=30):
@@ -39,7 +43,7 @@ def create_chunks(text, chunk_size=150, overlap=30):
     chunk_size = max(1, int(chunk_size))
     overlap = max(0, min(int(overlap), chunk_size - 1))
 
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
 
     chunks = []
     current_chunk = []
@@ -47,7 +51,6 @@ def create_chunks(text, chunk_size=150, overlap=30):
 
     for sentence in sentences:
         sentence = sentence.strip()
-
         if not sentence:
             continue
 
@@ -58,9 +61,10 @@ def create_chunks(text, chunk_size=150, overlap=30):
             if current_chunk:
                 chunks.append(" ".join(current_chunk))
                 current_chunk, current_word_count = [], 0
-            step = chunk_size - overlap
+
+            step = max(1, chunk_size - overlap)
             chunks.extend(
-                " ".join(words[i:i + chunk_size])
+                " ".join(words[i : i + chunk_size])
                 for i in range(0, len(words), step)
             )
             continue
@@ -89,21 +93,30 @@ _STOP_WORDS = {
     "on", "at", "to", "of", "for", "and", "or", "this",
     "that", "these", "those", "from", "with", "about",
     "please", "explain", "find", "give", "me", "my",
-    "document", "can", "you", "tell", "pdf", "page"
+    "document", "can", "you", "tell", "pdf", "page",
 }
+
+_TOKEN_RE = re.compile(r"\b\w+\b")
 
 
 def _plain(chunk):
     """Remove the page label before matching."""
-    return re.sub(r"^\[Page \d+\] ", "", chunk)
+    return re.sub(r"^\[Page \d+\]\s*", "", chunk)
 
 
 def _cover_document(chunks, word_budget=12000):
     """All chunks if they fit, otherwise an even spread across the file."""
+    if not chunks:
+        return []
+
     total = sum(len(chunk.split()) for chunk in chunks)
     if total <= word_budget:
         return list(chunks)
-    count = max(2, int(len(chunks) * word_budget / total))
+
+    count = min(
+        len(chunks),
+        max(2, int(len(chunks) * word_budget / total)),
+    )
     indexes = np.linspace(0, len(chunks) - 1, num=count, dtype=int)
     return [chunks[i] for i in indexes]
 
@@ -115,36 +128,24 @@ def keyword_search(question, chunks, top_k=5):
 
     question_words = {
         word
-        for word in re.findall(r"\b\w+\b", question.lower())
+        for word in _TOKEN_RE.findall(question.lower())
         if word not in _STOP_WORDS
     }
-
     if not question_words:
         return []
 
     results = []
-
     for chunk in chunks:
-        chunk_words = set(
-            re.findall(r"\b\w+\b", _plain(chunk).lower())
-        )
-
+        chunk_words = set(_TOKEN_RE.findall(_plain(chunk).lower()))
         matches = question_words.intersection(chunk_words)
-
         if matches:
-            score = len(matches) / len(question_words)
-
             results.append({
                 "sentence": chunk,
-                "similarity": float(score)
+                "similarity": float(len(matches) / len(question_words)),
             })
 
-    results.sort(
-        key=lambda item: item["similarity"],
-        reverse=True
-    )
-
-    return results[:max(1, int(top_k))]
+    results.sort(key=lambda item: item["similarity"], reverse=True)
+    return results[: max(1, int(top_k))]
 
 
 _BROAD_QUERY_TERMS = (
@@ -162,85 +163,116 @@ _BROAD_QUERY_TERMS = (
     "important concepts",
     "key concepts",
     "pdf about",
-    "document about"
+    "document about",
 )
 
 
-def find_relevant_sentences(question, sentences, top_k=5):
-    """Find relevant document chunks using semantic similarity."""
+def find_relevant_sentences(question, sentences, top_k=5, min_score=None):
+    """Find relevant document chunks using hybrid semantic + lexical ranking."""
     if not question or not question.strip() or not sentences:
         return []
 
+    sentences = list(sentences)
+    n_docs = len(sentences)
     top_k = max(1, int(top_k))
     question_lower = question.lower()
 
-    # Broad requests sample the document from beginning to end.
     if any(term in question_lower for term in _BROAD_QUERY_TERMS):
         selected = _cover_document(sentences)
-
-        return [
-            {"sentence": chunk, "similarity": 1.0}
-            for chunk in selected
-        ]
+        return [{"sentence": chunk, "similarity": 1.0} for chunk in selected]
 
     try:
         model = load_model()
+        plain_sentences = tuple(_plain(chunk) for chunk in sentences)
+        document_embeddings = get_embeddings(plain_sentences)
 
-        document_embeddings = get_embeddings(tuple(map(_plain, sentences)))
+        if document_embeddings.size == 0 or document_embeddings.shape[0] != n_docs:
+            return keyword_search(question, sentences, top_k)
 
-        if document_embeddings.size == 0:
-            return []
+        question_embedding = np.ascontiguousarray(
+            model.encode(
+                [question],
+                show_progress_bar=False,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+            )[0],
+            dtype=np.float32,
+        )
 
-        question_embedding = model.encode(
-            [question],
-            show_progress_bar=False,
-            convert_to_numpy=True,
-            normalize_embeddings=True
-        )[0]
+        dim = document_embeddings.shape[1]
+        if question_embedding.shape[0] != dim:
+            raise ValueError(
+                f"Embedding dim mismatch: doc={dim}, query={question_embedding.shape[0]}"
+            )
 
         try:
-            import faiss  # vector index; NumPy is the fallback
-            index = faiss.IndexFlatIP(document_embeddings.shape[1])
-            index.add(document_embeddings)
-            values, ids = index.search(question_embedding[None, :], len(sentences))
-            similarities = np.zeros(len(sentences), dtype=np.float32)
-            similarities[ids[0]] = values[0]
-        except ImportError:
-            similarities = document_embeddings @ question_embedding
+            import faiss
 
-        # Hybrid ranking: meaning plus exact words (names, numbers, codes).
+            index = faiss.IndexFlatIP(dim)
+            index.add(document_embeddings)
+
+            values, ids = index.search(question_embedding[None, :], n_docs)
+            similarities = np.zeros(n_docs, dtype=np.float32)
+            valid_mask = ids[0] >= 0
+            similarities[ids[0][valid_mask]] = values[0][valid_mask]
+        except ImportError:
+            similarities = (document_embeddings @ question_embedding).astype(np.float32)
+
+        keyword_hits = keyword_search(question, sentences, n_docs)
         keyword_scores = {
-            item["sentence"]: item["similarity"]
-            for item in keyword_search(question, sentences, len(sentences))
+            item["sentence"]: item["similarity"] for item in keyword_hits
         }
-        lexical = np.array([keyword_scores.get(c, 0.0) for c in sentences])
+        lexical = np.array(
+            [keyword_scores.get(chunk, 0.0) for chunk in sentences],
+            dtype=np.float32,
+        )
+
         try:
             from rank_bm25 import BM25Okapi
-            words = lambda text: re.findall(r"\w+", text.lower())
-            bm25 = BM25Okapi([words(_plain(c)) for c in sentences]).get_scores(
-                [w for w in words(question) if w not in _STOP_WORDS]
-            )
-            if bm25.max() > 0:
-                lexical = np.clip(bm25 / bm25.max(), 0, 1)
+
+            corpus = [_TOKEN_RE.findall(chunk.lower()) for chunk in plain_sentences]
+            query_tokens = [
+                word for word in _TOKEN_RE.findall(question.lower()) if word not in _STOP_WORDS
+            ]
+
+            if any(corpus) and query_tokens:
+                bm25_scores = np.asarray(
+                    BM25Okapi(corpus).get_scores(query_tokens),
+                    dtype=np.float32,
+                )
+                max_bm25 = float(bm25_scores.max()) if bm25_scores.size else 0.0
+                if max_bm25 > 0.0:
+                    lexical = np.clip(bm25_scores / max_bm25, 0.0, 1.0)
         except ImportError:
             pass
-        scores = similarities + 0.3 * lexical
-        best_indexes = np.argsort(scores)[::-1][:max(top_k, 8)]
 
-        results = [
-            {
-                "sentence": sentences[int(index)],
-                "similarity": float(similarities[index])
-            }
-            for index in best_indexes
-        ]
+        combined_scores = similarities + 0.3 * lexical
+        best_indexes = np.argsort(combined_scores)[::-1][:top_k]
 
-        # Avoid sending completely unrelated chunks to Gemini.
-        return [
-            result for result in results
-            if result["similarity"] >= 0.20
-            or keyword_scores.get(result["sentence"], 0) >= 0.5
-        ]
+        results = []
+        for idx in best_indexes:
+            i = int(idx)
+            chunk = sentences[i]
+            sim = float(similarities[i])
+            lex = float(lexical[i])
+            kw = float(keyword_scores.get(chunk, 0.0))
 
-    except Exception:
+            passes_threshold = (
+                min_score is None
+                or combined_scores[i] >= min_score
+                or sim >= 0.20
+                or kw >= 0.50
+                or lex >= 0.75
+            )
+            if passes_threshold:
+                results.append({
+                    "sentence": chunk,
+                    "similarity": sim,
+                    "score": float(combined_scores[i]),
+                })
+
+        return results
+
+    except Exception as exc:
+        logger.warning("Hybrid retrieval failed, falling back to keyword search: %s", exc)
         return keyword_search(question, sentences, top_k)
